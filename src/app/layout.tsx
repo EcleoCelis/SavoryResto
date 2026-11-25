@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { headers } from "next/headers";
 import { AuthProvider } from "../components/auth/AuthProvider";
 import { CartProvider } from "../components/cart/CartProvider";
 import { FulfillmentProvider } from "../components/fulfillment/FulfillmentProvider";
 import { RestaurantSettingsProvider } from "../components/settings/RestaurantSettingsProvider";
 import { ThemeProvider } from "../components/theme/ThemeProvider";
+import { Analytics } from "@vercel/analytics/next"
 import "./globals.css";
 
 const geistSans = Geist({
@@ -32,7 +34,9 @@ const themeInitScript = `(() => {
   } catch (e) {}
 })();`;
 
-export default function RootLayout({ children }: LayoutProps<"/">) {
+export default async function RootLayout({ children }: LayoutProps<"/">) {
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+
   return (
     <html
       lang="en"
@@ -40,7 +44,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
       suppressHydrationWarning
     >
       <body className="min-h-full flex flex-col">
-        <script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+        <script
+          nonce={nonce}
+          suppressHydrationWarning
+          dangerouslySetInnerHTML={{ __html: themeInitScript }}
+        />
         <AuthProvider>
           <RestaurantSettingsProvider>
             <ThemeProvider>

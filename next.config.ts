@@ -2,10 +2,6 @@ import type { NextConfig } from "next";
 
 const isProduction = process.env.NODE_ENV === "production";
 
-const scriptSrc = isProduction
-  ? "'self' 'unsafe-inline'"
-  : "'self' 'unsafe-inline' 'unsafe-eval'";
-
 function normalizeOriginUrl(rawValue: string | undefined): URL | null {
   if (!rawValue) return null;
   const cleaned = rawValue
@@ -37,45 +33,6 @@ if (process.env.BACKEND_INTERNAL_URL?.trim() && !parsedBackendInternalUrl) {
     "Invalid BACKEND_INTERNAL_URL environment variable. Provide a valid backend origin such as https://your-service.onrender.com."
   );
 }
-
-const devLoopbackOrigins = isProduction
-  ? []
-  : [
-      "http://localhost:8000",
-      "http://127.0.0.1:8000",
-      "http://localhost:8001",
-      "http://127.0.0.1:8001",
-    ];
-
-const connectSrc = Array.from(
-  new Set([
-    "'self'",
-    ...devLoopbackOrigins,
-    ...(parsedApiUrl ? [parsedApiUrl.origin] : []),
-  ])
-).join(" ");
-
-const imgSrc = Array.from(
-  new Set([
-    "'self'",
-    "data:",
-    "blob:",
-    ...devLoopbackOrigins,
-    ...(parsedApiUrl ? [parsedApiUrl.origin] : []),
-  ])
-).join(" ");
-
-const cspHeader = [
-  "default-src 'self'",
-  `script-src ${scriptSrc}`,
-  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
-  `img-src ${imgSrc}`,
-  "font-src 'self' data: https://fonts.gstatic.com",
-  `connect-src ${connectSrc}`,
-  "frame-ancestors 'none'",
-  "base-uri 'self'",
-  "form-action 'self'",
-].join("; ");
 
 const remotePatterns: NonNullable<NextConfig["images"]>["remotePatterns"] = [
   {
@@ -152,10 +109,6 @@ const nextConfig: NextConfig = {
       {
         key: "Permissions-Policy",
         value: "camera=(), microphone=(), geolocation=()",
-      },
-      {
-        key: "Content-Security-Policy",
-        value: cspHeader,
       },
     ];
 

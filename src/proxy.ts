@@ -1,39 +1,23 @@
 import { NextResponse, type NextRequest } from "next/server";
+import {
+  buildContentSecurityPolicy,
+  generateCspNonce,
+  normalizeOriginUrl,
+} from "./lib/csp";
 
 const STAFF_COOKIE = "staff_access_token";
 const CUSTOMER_COOKIE = "access_token";
 
-function normalizeOrigin(rawValue: string | undefined): URL | null {
-  if (!rawValue) return null;
-  const cleaned = rawValue
-    .trim()
-    .replace(/^["'`]+|["'`]+$/g, "")
-    .trim();
-  if (!cleaned) return null;
-
-  const withScheme = /^https?:\/\//i.test(cleaned)
-    ? cleaned
-    : /^(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(cleaned)
-      ? `http://${cleaned}`
-      : `https://${cleaned}`;
-
-  try {
-    return new URL(withScheme);
-  } catch {
-    return null;
-  }
-}
-
 function getBackendOrigin(): string {
-  const internalUrl = normalizeOrigin(process.env.BACKEND_INTERNAL_URL);
+  const internalUrl = normalizeOriginUrl(process.env.BACKEND_INTERNAL_URL);
   if (internalUrl) return internalUrl.origin;
-  const publicUrl = normalizeOrigin(process.env.NEXT_PUBLIC_API_URL);
+  const publicUrl = normalizeOriginUrl(process.env.NEXT_PUBLIC_API_URL);
   if (publicUrl) return publicUrl.origin;
   return "http://127.0.0.1:8001";
 }
 
 function isCrossOriginApi(request: NextRequest): boolean {
-  const publicUrl = normalizeOrigin(process.env.NEXT_PUBLIC_API_URL);
+  const publicUrl = normalizeOriginUrl(process.env.NEXT_PUBLIC_API_URL);
   if (!publicUrl) return false;
   const reqHost = request.nextUrl.hostname.toLowerCase();
   const apiHost = publicUrl.hostname.toLowerCase();
@@ -93,6 +77,32 @@ function redirectAccessDenied(
 }
 
 export async function proxy(request: NextRequest) {
+  const nonce = generateCspNonce();
+  const cspHeader = buildContentSecurityPolicy({
+    nonce,
+    isProduction: process.env.NODE_ENV === "production",
+    publicApiUrl: process.env.NEXT_PUBLIC_API_URL,
+  });
+
+  const requestHeaders = new Headers(request.headers);
+  requestHeaders.set("x-nonce", nonce);
+  requestHeaders.set("Content-Security-Policy", cspHeader);
+
+  function withCsp(response: NextResponse): NextResponse {
+    response.headers.set("Content-Security-Policy", cspHeader);
+    return response;
+  }
+
+  function nextWithCsp(): NextResponse {
+    return withCsp(
+      NextResponse.next({
+        request: {
+          headers: requestHeaders,
+        },
+      }),
+    );
+  }
+
   const { pathname, search } = request.nextUrl;
   const backendOrigin = getBackendOrigin();
   const staffCookie = request.cookies.get(STAFF_COOKIE)?.value;
@@ -123,14 +133,14 @@ export async function proxy(request: NextRequest) {
       if (!staffSession.valid) {
         const res = NextResponse.redirect(new URL("/staff/login", request.url));
         res.cookies.delete(STAFF_COOKIE);
-        return applyNoCacheHeaders(res);
+        return withCsp(applyNoCacheHeaders(res));
       }
 
       if (staffSession.role && staffSession.role !== requiredRole) {
-        return redirectAccessDenied(request, targetPortal, staffSession.role);
+        return withCsp(redirectAccessDenied(request, targetPortal, staffSession.role));
       }
 
-      return applyNoCacheHeaders(NextResponse.next());
+      return applyNoCacheHeaders(nextWithCsp());
     }
 
     if (customerCookie) {
@@ -141,20 +151,22 @@ export async function proxy(request: NextRequest) {
         "/api/v1/auth/me",
       );
       if (custSession.valid) {
-        return redirectAccessDenied(request, targetPortal, "customer");
+        return withCsp(redirectAccessDenied(request, targetPortal, "customer"));
       }
       const res = NextResponse.redirect(new URL("/staff/login", request.url));
       res.cookies.delete(CUSTOMER_COOKIE);
-      return applyNoCacheHeaders(res);
+      return withCsp(applyNoCacheHeaders(res));
     }
 
     if (!crossOrigin) {
-      return applyNoCacheHeaders(
-        NextResponse.redirect(new URL("/staff/login", request.url)),
+      return withCsp(
+        applyNoCacheHeaders(
+          NextResponse.redirect(new URL("/staff/login", request.url)),
+        ),
       );
     }
 
-    return applyNoCacheHeaders(NextResponse.next());
+    return applyNoCacheHeaders(nextWithCsp());
   }
 
   if (isCustomerRoute) {
@@ -167,7 +179,7 @@ export async function proxy(request: NextRequest) {
       );
 
       if (custSession.valid) {
-        return applyNoCacheHeaders(NextResponse.next());
+        return applyNoCacheHeaders(nextWithCsp());
       }
 
       if (staffCookie) {
@@ -178,7 +190,7 @@ export async function proxy(request: NextRequest) {
           "/api/v1/staff/auth/me",
         );
         if (staffSession.valid && staffSession.role) {
-          return redirectAccessDenied(request, "customer", staffSession.role);
+          return withCsp(redirectAccessDenied(request, "customer", staffSession.role));
         }
       }
 
@@ -186,7 +198,7 @@ export async function proxy(request: NextRequest) {
       loginUrl.searchParams.set("next", `${pathname}${search}`);
       const res = NextResponse.redirect(loginUrl);
       res.cookies.delete(CUSTOMER_COOKIE);
-      return applyNoCacheHeaders(res);
+      return withCsp(applyNoCacheHeaders(res));
     }
 
     if (staffCookie) {
@@ -197,30 +209,24 @@ export async function proxy(request: NextRequest) {
         "/api/v1/staff/auth/me",
       );
       if (staffSession.valid && staffSession.role) {
-        return redirectAccessDenied(request, "customer", staffSession.role);
+        return withCsp(redirectAccessDenied(request, "customer", staffSession.role));
       }
     }
 
     if (!crossOrigin) {
       const loginUrl = new URL("/login", request.url);
       loginUrl.searchParams.set("next", `${pathname}${search}`);
-      return applyNoCacheHeaders(NextResponse.redirect(loginUrl));
+      return withCsp(applyNoCacheHeaders(NextResponse.redirect(loginUrl)));
     }
 
-    return applyNoCacheHeaders(NextResponse.next());
+    return applyNoCacheHeaders(nextWithCsp());
   }
 
-  return NextResponse.next();
+  return nextWithCsp();
 }
 
 export const config = {
   matcher: [
-    "/manager/:path*",
-    "/kds/:path*",
-    "/customer/:path*",
-    "/orders/:path*",
-    "/checkout/:path*",
-    "/payment/:path*",
-    "/order-confirmation/:path*",
+    "/((?!api|_next/static|_next/image|images|favicon\\.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp|ico|css|js|map|txt|xml|woff2?)$).*)",
   ],
 };
